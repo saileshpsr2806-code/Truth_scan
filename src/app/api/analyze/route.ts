@@ -18,7 +18,7 @@ export async function POST(request: NextRequest) {
     if (file.size > maxMb * 1024 * 1024) return NextResponse.json({ error: `PDF exceeds the ${maxMb} MB upload limit.` }, { status: 413 });
 
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const pdf = await getDocument({ data: bytes, useSystemFonts: true, isEvalSupported: false }).promise;
+    const pdf = await getDocument({   data: bytes,   useSystemFonts: true }).promise;
     if (pdf.numPages > 120) return NextResponse.json({ error: "This prototype supports up to 120 pages per report." }, { status: 413 });
 
     const pages: Array<{ page: number; text: string }> = [];
