@@ -1,7 +1,6 @@
 
 "use client";
 
-import * as pdfjsLib from "pdfjs-dist";
 import { useRef, useState } from "react";
 import {
   Activity,
@@ -146,23 +145,30 @@ function ModelCard({ review }: { review: ModelReview }) {
 
 // --------------------------------------------------
 // PDF TEXT EXTRACTION
-// Runs in the user's browser, not on the Vercel server
+// PDF.js IS LOADED ONLY WHEN ANALYSIS STARTS
 // --------------------------------------------------
 
 async function extractPdfText(file: File) {
+  // Dynamically import PDF.js in the browser
+  const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
+
+  // Configure the PDF.js worker
   pdfjsLib.GlobalWorkerOptions.workerSrc =
     `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
 
+  // Read the selected PDF
   const buffer = await file.arrayBuffer();
 
   const pdf = await pdfjsLib.getDocument({
-    data: new Uint8Array(buffer)
+    data: new Uint8Array(buffer),
+    useSystemFonts: true
   }).promise;
 
   const pages: { page: number; text: string }[] = [];
 
   let failedPages = 0;
 
+  // Extract text page by page
   for (let i = 1; i <= pdf.numPages; i++) {
     try {
       const page = await pdf.getPage(i);
@@ -193,7 +199,11 @@ async function extractPdfText(file: File) {
       page.cleanup();
 
     } catch (error) {
-      console.error(`Error extracting page ${i}:`, error);
+      console.error(
+        `Page ${i} extraction failed:`,
+        error
+      );
+
       failedPages++;
     }
   }
@@ -250,7 +260,7 @@ export default function TruthScanApp() {
       };
 
       // STEP 3: Send extracted text to the backend
-      // The original PDF is NOT uploaded to Vercel.
+      // The original PDF is not uploaded to Vercel.
 
       const response = await fetch("/api/analyze", {
         method: "POST",
@@ -260,11 +270,13 @@ export default function TruthScanApp() {
         body: JSON.stringify(payload)
       });
 
-      // STEP 4: Safely read the server response
+      // STEP 4: Read the server response
 
       const raw = await response.text();
 
-      let data: { error?: string } & Partial<AnalysisResult>;
+      let data: {
+        error?: string;
+      } & Partial<AnalysisResult>;
 
       try {
         data = JSON.parse(raw);
