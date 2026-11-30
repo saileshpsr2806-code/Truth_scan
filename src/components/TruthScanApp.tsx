@@ -1,5 +1,5 @@
 "use client";
-
+import * as pdfjsLib from "pdfjs-dist";
 import { useRef, useState } from "react";
 import { Activity, AlertTriangle, ArrowUpRight, FileSearch, ShieldCheck, UploadCloud } from "lucide-react";
 import type { AnalysisResult, Finding, ModelReview } from "@/lib/types";
@@ -49,6 +49,47 @@ function ModelCard({ review }: { review: ModelReview }) {
   );
 }
 
+async function extractPdfText(file: File) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjsLib.version}/pdf.worker.min.mjs`;
+
+  const buffer = await file.arrayBuffer();
+
+  const pdf = await pdfjsLib.getDocument({
+    data: new Uint8Array(buffer)
+  }).promise;
+
+  const pages: { page: number; text: string }[] = [];
+  let failedPages = 0;
+
+  for (let i = 1; i <= pdf.numPages; i++) {
+    try {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+
+      const text = content.items
+        .map((item: any) => "str" in item ? item.str : "")
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      if (text.length > 0) {
+        pages.push({ page: i, text });
+      } else {
+        failedPages++;
+      }
+    } catch {
+      failedPages++;
+    }
+  }
+
+  return {
+    pages,
+    totalPages: pdf.numPages,
+    failedPages
+  };
+}
+
 export default function TruthScanApp() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -56,21 +97,64 @@ export default function TruthScanApp() {
   const [error, setError] = useState("");
   const [result, setResult] = useState<AnalysisResult | null>(null);
 
-  async function analyse() {
-    if (!file) return;
-    setLoading(true); setError(""); setResult(null);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const response = await fetch("/api/analyze", { method: "POST", body: form });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Analysis failed.");
-      setResult(data as AnalysisResult);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong.");
-    } finally {
-      setLoading(false);
+async function analyse() {
+  if (!file) return;
+
+  setLoading(true);
+  setError("");
+  setResult(null);
+
+  try {
+    // Step 1: Extract PDF text in the browser
+    const extracted = await extractPdfText(file);
+
+    if (extracted.pages.length === 0) {
+      throw new Error(
+        "No selectable text could be extracted. This PDF may be scanned and require OCR."
+      );
     }
+
+    // Step 2: Send extracted text, not the PDF
+    const response = await fetch("/api/analyze", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        fileName: file.name,
+        pages: extracted.pages,
+        totalPages: extracted.totalPages,
+        failedPages: extracted.failedPages
+      })
+    });
+
+    const raw = await response.text();
+
+    let data;
+
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new Error(
+        `Server response error (${response.status}): ${raw.slice(0, 250)}`
+      );
+    }
+
+    if (!response.ok) {
+      throw new Error(data.error || "Analysis failed.");
+    }
+
+    setResult(data as AnalysisResult);
+
+  } catch (e) {
+    setError(
+      e instanceof Error ? e.message : "Unable to analyse the report."
+    );
+  } finally {
+    setLoading(false);
+  }
+}
+
   }
 
   const allModelFindings = result?.modelReviews.flatMap(r => r.findings) || [];
